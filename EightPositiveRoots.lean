@@ -2258,8 +2258,12 @@ theorem valM (x y z w : ℝ) (a b : T) : val x y z w (a*b)=val x y z w a*val x y
 theorem valS (x y z w : ℝ) (a b : T) : val x y z w (a-b)=val x y z w a-val x y z w b := by
   rw [sub_eq_add_neg];rfl
 theorem valN (x y z w : ℝ) (n : ℕ) : val x y z w (T.num (n:ℤ))=(n:ℝ) := by simp [val]
-theorem val0 (x y z w : ℝ) : val x y z w 0=0 := rfl
-theorem val1 (x y z w : ℝ) : val x y z w 1=1 := rfl
+theorem val0 (x y z w : ℝ) : val x y z w 0=0 := by
+  change ((0 : ℤ) : ℝ) = 0
+  exact Int.cast_zero
+theorem val1 (x y z w : ℝ) : val x y z w 1=1 := by
+  change ((1 : ℤ) : ℝ) = 1
+  exact Int.cast_one
 theorem val5 (x y z w : ℝ) : val x y z w 5=5 := rfl
 theorem val6 (x y z w : ℝ) : val x y z w 6=6 := rfl
 theorem Vtri (x y z w : ℝ) (U V A B : T) :

@@ -7,6 +7,7 @@ import Mathlib.Analysis.Calculus.LocalExtr.Rolle
 import Mathlib.Analysis.Convex.SpecificFunctions.Basic
 import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 import Mathlib.Data.Finset.Sort
+import Mathlib.Tactic.Eval
 import Mathlib.Tactic.Choose
 import Mathlib.Tactic.Convert
 import Mathlib.Tactic.FieldSimp
@@ -16,6 +17,250 @@ import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Ring
+
+namespace ConeCert
+structure Ops (α : Type) where
+  zero : α
+  lit : ℤ → α
+  add : α → α → α
+  neg : α → α
+  mul : α → α → α
+  good : α → Bool
+structure Laws {α : Type} (o : Ops α) (v : α → ℝ) : Prop where
+  z : v (o.zero)=0
+  lit : ∀ i, v (o.lit i)=(i:ℝ)
+  add : ∀ a b, v (o.add a b)=v a+v b
+  neg : ∀ a, v (o.neg a)= -(v a)
+  mul : ∀ a b, v (o.mul a b)=v a*v b
+  good : ∀ a, o.good a=true → 0 ≤ v a
+
+def ints : Ops ℤ := ⟨0,id,(·+·),Neg.neg,(·*·),fun x => decide (0 ≤ x)⟩
+theorem intLaws : Laws ints (fun x => (x:ℝ)) := by
+  constructor
+  · simp [ints]
+  · simp [ints]
+  · simp [ints]
+  · simp [ints]
+  · simp [ints]
+  · intro a h;simpa [ints] using h
+
+def plus {α} (o : Ops α) : List α → List α → List α
+  | [],bs => bs
+  | as,[] => as
+  | a::as,b::bs => o.add a b :: plus o as bs
+def times {α} (o : Ops α) (as bs : List α) : List α :=
+  match as,bs with
+  | [],_ | _,[] => []
+  | a::xs, b::ys => plus o ((b::ys).map (o.mul a)) (o.zero :: times o xs (b::ys))
+termination_by structural as
+def lift {α} (o : Ops α) : Ops (List α) :=
+  ⟨[],fun i => [o.lit i],plus o,fun p => p.map o.neg,times o,fun p => p.all o.good⟩
+def hor {α} (v : α → ℝ) (x : ℝ) : List α → ℝ
+  | [] => 0
+  | a::as => v a+x*hor v x as
+
+theorem liftLaws {α} {o : Ops α} {v : α → ℝ} (L : Laws o v) (x : ℝ) (hx : 0 ≤ x) :
+    Laws (lift o) (hor v x) := by
+  have addH (a b : List α) : hor v x (plus o a b)=hor v x a+hor v x b := by
+    induction a generalizing b with
+    | nil => simp [plus,hor]
+    | cons a as ih => cases b with
+      | nil => simp [plus,hor]
+      | cons b bs => simp only [plus,hor,L.add,ih];ring
+  have scale (a : α) (b : List α) : hor v x (b.map (o.mul a))=v a*hor v x b := by
+    induction b with
+    | nil => simp [hor]
+    | cons b bs ih => simp only [List.map_cons,hor,L.mul,ih];ring
+  refine ⟨rfl,?_,addH,?_,?_,?_⟩
+  · intro i;simp [lift,hor,L.lit]
+  · intro a;change hor v x (a.map o.neg)= -(hor v x a)
+    induction a with
+    | nil => simp [hor]
+    | cons a as ih => simp only [List.map_cons,hor,L.neg,ih];ring
+  · intro a b;change hor v x (times o a b)=_
+    induction a with
+    | nil => cases b <;> simp [times,hor]
+    | cons a as ih =>
+      cases b with
+      | nil => simp [times,hor]
+      | cons b bs =>
+        rw [times,addH,scale]
+        simp only [hor,L.z,zero_add] at ih ⊢
+        rw [ih];ring
+  · intro a h
+    change a.all o.good=true at h
+    induction a with
+    | nil => simp [hor]
+    | cons a as ih =>
+      simp only [List.all_cons,Bool.and_eq_true] at h
+      exact add_nonneg (L.good _ h.1) (mul_nonneg hx (ih h.2))
+
+inductive T where
+  | num (n : ℤ)
+  | v0 | v1 | v2 | v3
+  | plus (a b : T)
+  | neg (a : T)
+  | times (a b : T)
+deriving Inhabited
+instance : OfNat T n := ⟨T.num n⟩
+instance : Add T := ⟨T.plus⟩
+instance : Neg T := ⟨T.neg⟩
+instance : Sub T := ⟨fun x y => x+ -y⟩
+instance : Mul T := ⟨T.times⟩
+
+def run {α} (o : Ops α) (x y z w : α) : T → α
+ | .num i => o.lit i
+ | .v0 => x
+ | .v1 => y
+ | .v2 => z
+ | .v3 => w
+ | .plus a b => o.add (run o x y z w a) (run o x y z w b)
+ | .neg a => o.neg (run o x y z w a)
+ | .times a b => o.mul (run o x y z w a) (run o x y z w b)
+def val (x y z w : ℝ) : T → ℝ
+ | .num i => i
+ | .v0 => x
+ | .v1 => y
+ | .v2 => z
+ | .v3 => w
+ | .plus a b => val x y z w a+val x y z w b
+ | .neg a => -(val x y z w a)
+ | .times a b => val x y z w a*val x y z w b
+
+theorem run_eq {α} {o : Ops α} {v : α → ℝ} (L : Laws o v) (x y z w : α) (e : T) :
+    v (run o x y z w e)=val (v x) (v y) (v z) (v w) e := by
+  induction e <;> simp_all [run,val,L.lit,L.add,L.neg,L.mul]
+
+abbrev O1 := lift ints
+abbrev O2 := lift O1
+abbrev O3 := lift O2
+abbrev O4 := lift O3
+def X : List (List (List (List ℤ))) := [[],[[[1]]]]
+def Y : List (List (List (List ℤ))) := [[[],[[1]]]]
+def Z : List (List (List (List ℤ))) := [[[[],[1]]]]
+def W : List (List (List (List ℤ))) := [[[[0,1]]]]
+def check (t : T) := O4.good (run O4 X Y Z W t)
+
+theorem check_sound (e : T) (h : check e=true) (x y z w : ℝ)
+    (hx : 0 ≤ x) (hy : 0 ≤ y) (hz : 0 ≤ z) (hw : 0 ≤ w) : 0 ≤ val x y z w e := by
+  have L := liftLaws (liftLaws (liftLaws (liftLaws intLaws w hw) z hz) y hy) x hx
+  have cert := L.good _ h
+  rw [run_eq L] at cert
+  simpa [X,Y,Z,W,hor] using cert
+#print axioms check_sound
+end ConeCert
+
+
+namespace ConeCert
+theorem valA (x y z w : ℝ) (a b : T) : val x y z w (a+b)=val x y z w a+val x y z w b := rfl
+theorem valM (x y z w : ℝ) (a b : T) : val x y z w (a*b)=val x y z w a*val x y z w b := rfl
+theorem valS (x y z w : ℝ) (a b : T) : val x y z w (a-b)=val x y z w a-val x y z w b := by
+  rw [sub_eq_add_neg];rfl
+theorem valN (x y z w : ℝ) (n : ℕ) : val x y z w (T.num (n:ℤ))=(n:ℝ) := by simp [val]
+theorem val0 (x y z w : ℝ) : val x y z w 0=0 := by
+  change ((0 : ℤ) : ℝ) = 0
+  exact Int.cast_zero
+theorem val1 (x y z w : ℝ) : val x y z w 1=1 := by
+  change ((1 : ℤ) : ℝ) = 1
+  exact Int.cast_one
+theorem val5 (x y z w : ℝ) : val x y z w 5=5 := rfl
+theorem val6 (x y z w : ℝ) : val x y z w 6=6 := rfl
+
+/- Finite integer-coefficient certificates for four real polynomial bounds. -/
+namespace Bounds
+
+def up (u v d j : T) := (d+j)*(d+j-u)*(d+j-v)
+def down (u v d j : T) := (d-j)*(d+u-j)*(d+v-j)
+def AL (u v d : T) := ((d+v)*(d+v))*(d+u)*(d+v-u)
+def AR (u v d : T) := ((d-v)*(d-v))*(d+u-v)*(d-u)
+def highL (u v a b : T) := AL u v b * (up u v a 0 * up u v (a+b) v)
+def highR (u v a b : T) := AR u v b * (up u v a v * up u v (a+b) 0)
+def lowL (u v a b : T) := AL u v a * (down u v (a+b) 0 * down u v b v)
+def lowR (u v a b : T) := AR u v a * (down u v (a+b) v * down u v b 0)
+def highDelta (s u v a b : T) :=
+  (s+a)*(s+(a+v)+b)*highL u v a b - (s+(a+v))*(s+a+b)*highR u v a b
+def lowDelta (s u v a b : T) :=
+  s*(s+v+a)*lowL u v a b - (s+v)*(s+a)*lowR u v a b
+
+def sLa (u v a : T) := (a+v)*(a-u)*((a+v-u)*(a+v-u))
+def sRa (u v a : T) := (a+u)*(a-v)*((a+u-v)*(a+u-v))
+def sLb (u v a b : T) := (a+b-u)*(a+b+v-u)*(b-v)*(b+u-v)
+def sRb (u v a b : T) := (a+b-v)*(a+b+u-v)*(b-u)*(b+v-u)
+def SL (u v a b : T) := sLa u v a*sLb u v a b
+def SR (u v a b : T) := sRa u v a*sRb u v a b
+def firstDelta (s u v a b : T) :=
+    (s+u)*(s+a+v)*SL u v a b-(s+v)*(s+a+u)*SR u v a b
+
+
+set_option maxRecDepth 50000
+set_option maxHeartbeats 20000000
+
+def gapForm : T :=
+  let u := T.v0
+  let w := T.v1
+  let x := T.v2
+  let y := T.v3
+  highDelta 0 u (u+w) (u+w+x+y) (u+w+2*x)
+
+theorem gapForm_checked : check gapForm = true := by decide +kernel
+
+def offsetForm : T :=
+  let u := T.v0
+  let w := T.v1
+  let t := T.v2
+  let y := T.v3
+  let x := 2*t
+  lowDelta t u (u+w) (u+w+x) (u+w+2*x+y)
+
+theorem offsetForm_checked : check offsetForm = true := by decide +kernel
+
+def slopeLeft : T :=
+  let u := T.v0
+  let w := T.v1
+  let x := T.v2
+  let y := T.v3
+  let v := u+w
+  let a := v+x
+  let b := v+2*x+y
+  SL u v a b - SR u v a b
+
+theorem slopeLeft_checked : check slopeLeft = true := by decide +kernel
+
+def slopeRight : T :=
+  let u := T.v0
+  let w := T.v1
+  let x := T.v2
+  let y := T.v3
+  let v := u+w
+  let a := v+x
+  let b := v+2*x+y
+  let A := SL u v a b
+  let B := SR u v a b
+  7*(2*(x*x)*(A-B)+11*(u*(a+v)*A-v*(a+u)*B))+11*x*(u+2*v)*(A-B)
+
+theorem slopeRight_checked : check slopeRight = true := by decide +kernel
+
+def fiveForm : T :=
+  let x := T.v0
+  let y := T.v1
+  let w := T.v2
+  let t := T.v3
+  let u := x+y
+  let v := u+w
+  firstDelta 0 u v (v+5*x) (v+10*x+t)
+
+theorem fiveForm_checked : check fiveForm = true := by decide +kernel
+
+theorem val2 (x y z w : ℝ) : val x y z w 2 = 2 := rfl
+theorem val7 (x y z w : ℝ) : val x y z w 7 = 7 := rfl
+theorem val10 (x y z w : ℝ) : val x y z w 10 = 10 := rfl
+theorem val11 (x y z w : ℝ) : val x y z w 11 = 11 := rfl
+theorem valVar0 (x y z w : ℝ) : val x y z w T.v0 = x := rfl
+theorem valVar1 (x y z w : ℝ) : val x y z w T.v1 = y := rfl
+theorem valVar2 (x y z w : ℝ) : val x y z w T.v2 = z := rfl
+theorem valVar3 (x y z w : ℝ) : val x y z w T.v3 = w := rfl
+end Bounds
+end ConeCert
 
 namespace SparseProductRoots
 open Real Set
@@ -990,18 +1235,25 @@ set_option maxRecDepth 40000 in
 set_option maxHeartbeats 20000000 in
 theorem gap_poly {u w x y : ℝ} (hu : 0 ≤ u) (hw : 0 ≤ w) (hx : 0 ≤ x) (hy : 0 ≤ y) :
     0 ≤ highDelta 0 u (u+w) (u+w+x+y) (u+w+2*x) := by
-  unfold highDelta highL highR AL AR up
-  ring_nf
-  positivity
+  have h := ConeCert.check_sound _ ConeCert.Bounds.gapForm_checked u w x y hu hw hx hy
+  simp only [ConeCert.Bounds.gapForm, ConeCert.Bounds.highDelta, ConeCert.Bounds.highL, ConeCert.Bounds.highR,
+      ConeCert.Bounds.AL, ConeCert.Bounds.AR, ConeCert.Bounds.up, ConeCert.valA,
+      ConeCert.valM, ConeCert.valS, ConeCert.val0, ConeCert.Bounds.val2,
+      ConeCert.Bounds.valVar0, ConeCert.Bounds.valVar1, ConeCert.Bounds.valVar2, ConeCert.Bounds.valVar3] at h
+  simpa only [highDelta, highL, highR, AL, AR, up, pow_two] using h
 #print axioms gap_poly
 
 set_option maxRecDepth 40000 in
 set_option maxHeartbeats 20000000 in
 theorem offset_poly {u w x y : ℝ} (hu : 0 ≤ u) (hw : 0 ≤ w) (hx : 0 ≤ x) (hy : 0 ≤ y) :
     0 ≤ lowDelta (x/2) u (u+w) (u+w+x) (u+w+2*x+y) := by
-  unfold lowDelta lowL lowR AL AR down
-  ring_nf
-  positivity
+  have h := ConeCert.check_sound _ ConeCert.Bounds.offsetForm_checked u w (x/2) y hu hw (by positivity) hy
+  simp only [ConeCert.Bounds.offsetForm, ConeCert.Bounds.lowDelta, ConeCert.Bounds.lowL, ConeCert.Bounds.lowR,
+      ConeCert.Bounds.AL, ConeCert.Bounds.AR, ConeCert.Bounds.down, ConeCert.valA,
+      ConeCert.valM, ConeCert.valS, ConeCert.val0, ConeCert.Bounds.val2,
+      ConeCert.Bounds.valVar0, ConeCert.Bounds.valVar1, ConeCert.Bounds.valVar2, ConeCert.Bounds.valVar3] at h
+  rw [show 2 * (x / 2) = x by ring] at h
+  simpa only [lowDelta, lowL, lowR, AL, AR, down, pow_two] using h
 #print axioms offset_poly
 
 theorem required_gaps {s u v a b M h j k : ℝ} (hs : 0 < s) (hu : 0 < u)
@@ -1984,8 +2236,20 @@ private theorem slope_polys {u w x y : ℝ} (hu : 0 ≤ u) (hw : 0 ≤ w) (hx : 
     let B := SR u v a b
     0 ≤ A-B ∧ 0 ≤ 7*(2*x^2*(A-B)+11*(u*(a+v)*A-v*(a+u)*B))+11*x*(u+2*v)*(A-B) := by
   dsimp only
-  unfold SL SR sLa sLb sRa sRb
-  constructor <;> ring_nf <;> positivity
+  constructor
+  · have h := ConeCert.check_sound _ ConeCert.Bounds.slopeLeft_checked u w x y hu hw hx hy
+    simp only [ConeCert.Bounds.slopeLeft, ConeCert.Bounds.SL, ConeCert.Bounds.SR, ConeCert.Bounds.sLa,
+        ConeCert.Bounds.sLb, ConeCert.Bounds.sRa, ConeCert.Bounds.sRb, ConeCert.valA,
+        ConeCert.valM, ConeCert.valS, ConeCert.Bounds.val2, ConeCert.Bounds.valVar0,
+        ConeCert.Bounds.valVar1, ConeCert.Bounds.valVar2, ConeCert.Bounds.valVar3] at h
+    simpa only [SL, SR, sLa, sLb, sRa, sRb, pow_two] using h
+  · have h := ConeCert.check_sound _ ConeCert.Bounds.slopeRight_checked u w x y hu hw hx hy
+    simp only [ConeCert.Bounds.slopeRight, ConeCert.Bounds.SL, ConeCert.Bounds.SR, ConeCert.Bounds.sLa,
+        ConeCert.Bounds.sLb, ConeCert.Bounds.sRa, ConeCert.Bounds.sRb, ConeCert.valA,
+        ConeCert.valM, ConeCert.valS, ConeCert.Bounds.val2, ConeCert.Bounds.val7,
+        ConeCert.Bounds.val11, ConeCert.Bounds.valVar0, ConeCert.Bounds.valVar1, ConeCert.Bounds.valVar2,
+        ConeCert.Bounds.valVar3] at h
+    simpa only [SL, SR, sLa, sLb, sRa, sRb, pow_two] using h
 
 theorem sharper {s u v a b : ℝ} (hs : 0 ≤ s) (hu : 0 ≤ u) (huv : u ≤ v)
     (hva : v ≤ a) (hvb : 2*a-v ≤ b)
@@ -2024,8 +2288,13 @@ private theorem five_u_poly {x y w t : ℝ} (hx : 0 ≤ x) (hy : 0 ≤ y) (hw : 
     let v := u+w
     0 ≤ firstDelta 0 u v (v+5*x) (v+10*x+t) := by
   dsimp only
-  unfold firstDelta SL SR sLa sLb sRa sRb
-  ring_nf;positivity
+  have h := ConeCert.check_sound _ ConeCert.Bounds.fiveForm_checked x y w t hx hy hw ht
+  simp only [ConeCert.Bounds.fiveForm, ConeCert.Bounds.firstDelta, ConeCert.Bounds.SL, ConeCert.Bounds.SR,
+      ConeCert.Bounds.sLa, ConeCert.Bounds.sLb, ConeCert.Bounds.sRa, ConeCert.Bounds.sRb,
+      ConeCert.valA, ConeCert.valM, ConeCert.valS, ConeCert.val0,
+      ConeCert.val5, ConeCert.Bounds.val10, ConeCert.Bounds.valVar0, ConeCert.Bounds.valVar1,
+      ConeCert.Bounds.valVar2, ConeCert.Bounds.valVar3] at h
+  simpa only [firstDelta, SL, SR, sLa, sLb, sRa, sRb, pow_two] using h
 
 theorem pos_five_u {s u v a b : ℝ} (hs : 0 ≤ s) (hu : 0 ≤ u) (huv : u ≤ v)
     (hg : 0 ≤ a-v) (hb : 2*a-v ≤ b) (hU : a-v ≤ 5*u) :
@@ -2051,138 +2320,6 @@ theorem pos_five_u {s u v a b : ℝ} (hs : 0 ≤ s) (hu : 0 ≤ u) (huv : u ≤ 
 end GapAudit
 
 
-
-namespace ConeCert
-structure Ops (α : Type) where
-  zero : α
-  lit : ℤ → α
-  add : α → α → α
-  neg : α → α
-  mul : α → α → α
-  good : α → Bool
-structure Laws {α : Type} (o : Ops α) (v : α → ℝ) : Prop where
-  z : v (o.zero)=0
-  lit : ∀ i, v (o.lit i)=(i:ℝ)
-  add : ∀ a b, v (o.add a b)=v a+v b
-  neg : ∀ a, v (o.neg a)= -(v a)
-  mul : ∀ a b, v (o.mul a b)=v a*v b
-  good : ∀ a, o.good a=true → 0 ≤ v a
-
-def ints : Ops ℤ := ⟨0,id,(·+·),Neg.neg,(·*·),fun x => decide (0 ≤ x)⟩
-theorem intLaws : Laws ints (fun x => (x:ℝ)) := by
-  constructor
-  · simp [ints]
-  · simp [ints]
-  · simp [ints]
-  · simp [ints]
-  · simp [ints]
-  · intro a h;simpa [ints] using h
-
-def plus {α} (o : Ops α) : List α → List α → List α
-  | [],bs => bs
-  | as,[] => as
-  | a::as,b::bs => o.add a b :: plus o as bs
-def times {α} (o : Ops α) (as bs : List α) : List α :=
-  match as,bs with
-  | [],_ | _,[] => []
-  | a::xs, b::ys => plus o ((b::ys).map (o.mul a)) (o.zero :: times o xs (b::ys))
-termination_by structural as
-def lift {α} (o : Ops α) : Ops (List α) :=
-  ⟨[],fun i => [o.lit i],plus o,fun p => p.map o.neg,times o,fun p => p.all o.good⟩
-def hor {α} (v : α → ℝ) (x : ℝ) : List α → ℝ
-  | [] => 0
-  | a::as => v a+x*hor v x as
-
-theorem liftLaws {α} {o : Ops α} {v : α → ℝ} (L : Laws o v) (x : ℝ) (hx : 0 ≤ x) :
-    Laws (lift o) (hor v x) := by
-  have addH (a b : List α) : hor v x (plus o a b)=hor v x a+hor v x b := by
-    induction a generalizing b with
-    | nil => simp [plus,hor]
-    | cons a as ih => cases b with
-      | nil => simp [plus,hor]
-      | cons b bs => simp only [plus,hor,L.add,ih];ring
-  have scale (a : α) (b : List α) : hor v x (b.map (o.mul a))=v a*hor v x b := by
-    induction b with
-    | nil => simp [hor]
-    | cons b bs ih => simp only [List.map_cons,hor,L.mul,ih];ring
-  refine ⟨rfl,?_,addH,?_,?_,?_⟩
-  · intro i;simp [lift,hor,L.lit]
-  · intro a;change hor v x (a.map o.neg)= -(hor v x a)
-    induction a with
-    | nil => simp [hor]
-    | cons a as ih => simp only [List.map_cons,hor,L.neg,ih];ring
-  · intro a b;change hor v x (times o a b)=_
-    induction a with
-    | nil => cases b <;> simp [times,hor]
-    | cons a as ih =>
-      cases b with
-      | nil => simp [times,hor]
-      | cons b bs =>
-        rw [times,addH,scale]
-        simp only [hor,L.z,zero_add] at ih ⊢
-        rw [ih];ring
-  · intro a h
-    change a.all o.good=true at h
-    induction a with
-    | nil => simp [hor]
-    | cons a as ih =>
-      simp only [List.all_cons,Bool.and_eq_true] at h
-      exact add_nonneg (L.good _ h.1) (mul_nonneg hx (ih h.2))
-
-inductive T where
-  | num (n : ℤ)
-  | v0 | v1 | v2 | v3
-  | plus (a b : T)
-  | neg (a : T)
-  | times (a b : T)
-deriving Inhabited
-instance : OfNat T n := ⟨T.num n⟩
-instance : Add T := ⟨T.plus⟩
-instance : Neg T := ⟨T.neg⟩
-instance : Sub T := ⟨fun x y => x+ -y⟩
-instance : Mul T := ⟨T.times⟩
-
-def run {α} (o : Ops α) (x y z w : α) : T → α
- | .num i => o.lit i
- | .v0 => x
- | .v1 => y
- | .v2 => z
- | .v3 => w
- | .plus a b => o.add (run o x y z w a) (run o x y z w b)
- | .neg a => o.neg (run o x y z w a)
- | .times a b => o.mul (run o x y z w a) (run o x y z w b)
-def val (x y z w : ℝ) : T → ℝ
- | .num i => i
- | .v0 => x
- | .v1 => y
- | .v2 => z
- | .v3 => w
- | .plus a b => val x y z w a+val x y z w b
- | .neg a => -(val x y z w a)
- | .times a b => val x y z w a*val x y z w b
-
-theorem run_eq {α} {o : Ops α} {v : α → ℝ} (L : Laws o v) (x y z w : α) (e : T) :
-    v (run o x y z w e)=val (v x) (v y) (v z) (v w) e := by
-  induction e <;> simp_all [run,val,L.lit,L.add,L.neg,L.mul]
-
-abbrev O1 := lift ints
-abbrev O2 := lift O1
-abbrev O3 := lift O2
-abbrev O4 := lift O3
-def X : List (List (List (List ℤ))) := [[],[[[1]]]]
-def Y : List (List (List (List ℤ))) := [[[],[[1]]]]
-def Z : List (List (List (List ℤ))) := [[[[],[1]]]]
-def W : List (List (List (List ℤ))) := [[[[0,1]]]]
-def check (t : T) := O4.good (run O4 X Y Z W t)
-
-theorem check_sound (e : T) (h : check e=true) (x y z w : ℝ)
-    (hx : 0 ≤ x) (hy : 0 ≤ y) (hz : 0 ≤ z) (hw : 0 ≤ w) : 0 ≤ val x y z w e := by
-  have L := liftLaws (liftLaws (liftLaws (liftLaws intLaws w hw) z hz) y hy) x hx
-  have cert := L.good _ h
-  rw [run_eq L] at cert
-  simpa [X,Y,Z,W,hor] using cert
-#print axioms check_sound
-end ConeCert
 
 namespace ConeCert
 def triG {R : Type} [Add R] [Sub R] [Mul R] (u v a b : R) : R :=
@@ -2252,35 +2389,373 @@ theorem cert_nearGfalse : check (nearG false T.v0 T.v1 T.v2 T.v3)=true := by dec
 #print axioms cert_nearGfalse
 theorem cert_nearGtrue : check (nearG true T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
 #print axioms cert_nearGtrue
-theorem cert_lowG0 : check (lowG 0 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_lowG0
-theorem cert_lowG1 : check (lowG 1 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_lowG1
-theorem cert_lowG2 : check (lowG 2 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_lowG2
-theorem cert_lowG3 : check (lowG 3 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_lowG3
-theorem cert_farG0 : check (farG 0 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_farG0
-theorem cert_farG1 : check (farG 1 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_farG1
-theorem cert_farG2 : check (farG 2 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_farG2
-theorem cert_farG3 : check (farG 3 T.v0 T.v1 T.v2 T.v3)=true := by decide +kernel
-#print axioms cert_farG3
-theorem valA (x y z w : ℝ) (a b : T) : val x y z w (a+b)=val x y z w a+val x y z w b := rfl
-theorem valM (x y z w : ℝ) (a b : T) : val x y z w (a*b)=val x y z w a*val x y z w b := rfl
-theorem valS (x y z w : ℝ) (a b : T) : val x y z w (a-b)=val x y z w a-val x y z w b := by
-  rw [sub_eq_add_neg];rfl
-theorem valN (x y z w : ℝ) (n : ℕ) : val x y z w (T.num (n:ℤ))=(n:ℝ) := by simp [val]
-theorem val0 (x y z w : ℝ) : val x y z w 0=0 := by
-  change ((0 : ℤ) : ℝ) = 0
-  exact Int.cast_zero
-theorem val1 (x y z w : ℝ) : val x y z w 1=1 := by
-  change ((1 : ℤ) : ℝ) = 1
-  exact Int.cast_one
-theorem val5 (x y z w : ℝ) : val x y z w 5=5 := rfl
-theorem val6 (x y z w : ℝ) : val x y z w 6=6 := rfl
+/- Each step stores concrete integer coefficients. Lean checks the arithmetic
+identity at that step. Later operations and the final sign test can then
+reuse the coefficients without recomputing the entire expression tree. -/
+namespace Staged
+abbrev Poly := List (List (List (List ℤ)))
+
+structure Entry where
+  term : T
+  coefficients : Poly
+  correct : run O4 X Y Z W term = coefficients
+
+def atom (t : T) : Entry := ⟨t, run O4 X Y Z W t, rfl⟩
+
+def sum (a b : Entry) (c : Poly) (h : O4.add a.coefficients b.coefficients = c) : Entry :=
+  ⟨a.term+b.term, c, by change O4.add _ _ = _; rw [a.correct, b.correct]; exact h⟩
+
+def product (a b : Entry) (c : Poly) (h : O4.mul a.coefficients b.coefficients = c) : Entry :=
+  ⟨a.term*b.term, c, by change O4.mul _ _ = _; rw [a.correct, b.correct]; exact h⟩
+
+def opposite (a : Entry) (c : Poly) (h : O4.neg a.coefficients = c) : Entry :=
+  ⟨-a.term, c, by change O4.neg _ = _; rw [a.correct]; exact h⟩
+
+macro "cacheAdd " a:ident b:ident : term =>
+  `(sum $a $b (eval% (O4.add (Entry.coefficients $a) (Entry.coefficients $b))) (by rfl))
+macro "cacheMul " a:ident b:ident : term =>
+  `(product $a $b (eval% (O4.mul (Entry.coefficients $a) (Entry.coefficients $b))) (by rfl))
+macro "cacheNeg " a:ident : term =>
+  `(opposite $a (eval% (O4.neg (Entry.coefficients $a))) (by rfl))
+
+theorem finish (a : Entry) (h : O4.good a.coefficients = true) : check a.term = true := by
+  unfold check
+  rw [a.correct]
+  exact h
+
+/- Far-region control, first coefficient. The following expressions are shared across coefficients. -/
+def p0 : Entry := atom 5
+def p1 : Entry := atom T.v0
+def p2 : Entry := atom T.v1
+def p3 : Entry := cacheAdd p1 p2
+def p4 : Entry := cacheMul p0 p3
+def p5 : Entry := atom 1
+def p6 : Entry := atom T.v2
+def p7 : Entry := cacheAdd p5 p6
+def p8 : Entry := cacheMul p4 p7
+def p9 : Entry := cacheMul p8 p7
+def p10 : Entry := cacheAdd p9 p4
+def p11 : Entry := cacheNeg p1
+def p12 : Entry := cacheAdd p10 p11
+def p13 : Entry := cacheMul p9 p12
+def p14 : Entry := cacheAdd p10 p1
+def p15 : Entry := cacheAdd p14 p9
+def p16 : Entry := cacheMul p15 p12
+def p17 : Entry := cacheNeg p9
+def p18 : Entry := cacheAdd p10 p17
+def p19 : Entry := cacheMul p16 p18
+def p20 : Entry := cacheMul p13 p19
+def p21 : Entry := cacheAdd p10 p4
+def p22 : Entry := atom T.v3
+def p23 : Entry := cacheAdd p7 p22
+def p24 : Entry := cacheMul p4 p23
+def p25 : Entry := cacheAdd p21 p24
+def p26 : Entry := cacheAdd p10 p25
+def p27 : Entry := cacheAdd p26 p11
+def p28 : Entry := cacheAdd p9 p11
+def p29 : Entry := cacheAdd p26 p28
+def p30 : Entry := cacheMul p27 p29
+def p31 : Entry := cacheAdd p25 p1
+def p32 : Entry := cacheMul p30 p31
+def p33 : Entry := cacheAdd p25 p9
+def p34 : Entry := cacheMul p32 p33
+def p35 : Entry := cacheAdd p25 p17
+def p36 : Entry := cacheMul p34 p35
+def p37 : Entry := cacheNeg p28
+def p38 : Entry := cacheAdd p25 p37
+def p39 : Entry := cacheMul p36 p38
+def p40 : Entry := cacheMul p20 p39
+def p41 : Entry := atom 6
+def p42 : Entry := cacheMul p41 p1
+def p43 : Entry := cacheMul p41 p10
+def p44 : Entry := cacheMul p42 p43
+def p45 : Entry := cacheAdd p10 p9
+def p46 : Entry := cacheMul p41 p45
+def p47 : Entry := cacheMul p44 p46
+def p48 : Entry := cacheMul p40 p47
+def p49 : Entry := cacheMul p28 p10
+def p50 : Entry := cacheAdd p10 p37
+def p51 : Entry := cacheMul p10 p50
+def p52 : Entry := cacheAdd p10 p28
+def p53 : Entry := cacheMul p51 p52
+def p54 : Entry := cacheMul p49 p53
+def p55 : Entry := cacheAdd p26 p1
+def p56 : Entry := cacheAdd p26 p9
+def p57 : Entry := cacheMul p55 p56
+def p58 : Entry := cacheAdd p25 p11
+def p59 : Entry := cacheMul p57 p58
+def p60 : Entry := cacheAdd p25 p28
+def p61 : Entry := cacheMul p59 p60
+def p62 : Entry := cacheMul p61 p35
+def p63 : Entry := cacheMul p62 p38
+def p64 : Entry := cacheMul p54 p63
+def p65 : Entry := atom 0
+def p66 : Entry := cacheMul p41 p65
+def p67 : Entry := cacheMul p41 p14
+def p68 : Entry := cacheMul p66 p67
+def p69 : Entry := cacheMul p68 p46
+def p70 : Entry := cacheMul p64 p69
+def p71 : Entry := cacheNeg p70
+def p72 : Entry := cacheAdd p48 p71
+def p73 : Entry := cacheMul p1 p18
+def p74 : Entry := cacheMul p73 p19
+def p75 : Entry := cacheAdd p26 p17
+def p76 : Entry := cacheAdd p26 p37
+def p77 : Entry := cacheMul p75 p76
+def p78 : Entry := cacheMul p77 p58
+def p79 : Entry := cacheMul p78 p60
+def p80 : Entry := cacheMul p79 p31
+def p81 : Entry := cacheMul p80 p33
+def p82 : Entry := cacheMul p74 p81
+def p83 : Entry := cacheMul p41 p9
+def p84 : Entry := cacheMul p83 p67
+def p85 : Entry := cacheMul p84 p43
+def p86 : Entry := cacheMul p82 p85
+def p87 : Entry := cacheNeg p86
+def p88 : Entry := cacheAdd p72 p87
+
+/- Far-region control, second coefficient. -/
+def p89 : Entry := cacheAdd p42 p4
+def p90 : Entry := cacheMul p89 p43
+def p91 : Entry := cacheMul p90 p46
+def p92 : Entry := cacheAdd p43 p4
+def p93 : Entry := cacheMul p42 p92
+def p94 : Entry := cacheMul p93 p46
+def p95 : Entry := cacheAdd p91 p94
+def p96 : Entry := cacheAdd p46 p4
+def p97 : Entry := cacheMul p44 p96
+def p98 : Entry := cacheAdd p95 p97
+def p99 : Entry := cacheMul p40 p98
+def p100 : Entry := cacheAdd p66 p4
+def p101 : Entry := cacheMul p100 p67
+def p102 : Entry := cacheMul p101 p46
+def p103 : Entry := cacheAdd p67 p4
+def p104 : Entry := cacheMul p66 p103
+def p105 : Entry := cacheMul p104 p46
+def p106 : Entry := cacheAdd p102 p105
+def p107 : Entry := cacheMul p68 p96
+def p108 : Entry := cacheAdd p106 p107
+def p109 : Entry := cacheMul p64 p108
+def p110 : Entry := cacheNeg p109
+def p111 : Entry := cacheAdd p99 p110
+def p112 : Entry := cacheAdd p83 p4
+def p113 : Entry := cacheMul p112 p67
+def p114 : Entry := cacheMul p113 p43
+def p115 : Entry := cacheMul p83 p103
+def p116 : Entry := cacheMul p115 p43
+def p117 : Entry := cacheAdd p114 p116
+def p118 : Entry := cacheMul p84 p92
+def p119 : Entry := cacheAdd p117 p118
+def p120 : Entry := cacheMul p82 p119
+def p121 : Entry := cacheNeg p120
+def p122 : Entry := cacheAdd p111 p121
+
+/- Far-region control, third coefficient. -/
+def p123 : Entry := cacheMul p89 p92
+def p124 : Entry := cacheMul p123 p46
+def p125 : Entry := cacheMul p90 p96
+def p126 : Entry := cacheAdd p124 p125
+def p127 : Entry := cacheMul p93 p96
+def p128 : Entry := cacheAdd p126 p127
+def p129 : Entry := cacheMul p40 p128
+def p130 : Entry := cacheMul p100 p103
+def p131 : Entry := cacheMul p130 p46
+def p132 : Entry := cacheMul p101 p96
+def p133 : Entry := cacheAdd p131 p132
+def p134 : Entry := cacheMul p104 p96
+def p135 : Entry := cacheAdd p133 p134
+def p136 : Entry := cacheMul p64 p135
+def p137 : Entry := cacheNeg p136
+def p138 : Entry := cacheAdd p129 p137
+def p139 : Entry := cacheMul p112 p103
+def p140 : Entry := cacheMul p139 p43
+def p141 : Entry := cacheMul p113 p92
+def p142 : Entry := cacheAdd p140 p141
+def p143 : Entry := cacheMul p115 p92
+def p144 : Entry := cacheAdd p142 p143
+def p145 : Entry := cacheMul p82 p144
+def p146 : Entry := cacheNeg p145
+def p147 : Entry := cacheAdd p138 p146
+
+/- Far-region control, fourth coefficient. -/
+def p148 : Entry := cacheMul p123 p96
+def p149 : Entry := cacheMul p40 p148
+def p150 : Entry := cacheMul p130 p96
+def p151 : Entry := cacheMul p64 p150
+def p152 : Entry := cacheNeg p151
+def p153 : Entry := cacheAdd p149 p152
+def p154 : Entry := cacheMul p139 p92
+def p155 : Entry := cacheMul p82 p154
+def p156 : Entry := cacheNeg p155
+def p157 : Entry := cacheAdd p153 p156
+
+/- Low-region control, first coefficient. The remaining coefficients reuse these expressions. -/
+def p158 : Entry := cacheAdd p3 p6
+def p159 : Entry := cacheAdd p3 p158
+def p160 : Entry := cacheAdd p159 p11
+def p161 : Entry := cacheMul p3 p160
+def p162 : Entry := cacheAdd p159 p1
+def p163 : Entry := cacheAdd p162 p3
+def p164 : Entry := cacheMul p163 p160
+def p165 : Entry := cacheNeg p3
+def p166 : Entry := cacheAdd p159 p165
+def p167 : Entry := cacheMul p164 p166
+def p168 : Entry := cacheMul p161 p167
+def p169 : Entry := cacheAdd p159 p158
+def p170 : Entry := cacheAdd p169 p22
+def p171 : Entry := cacheAdd p159 p170
+def p172 : Entry := cacheAdd p171 p11
+def p173 : Entry := cacheAdd p3 p11
+def p174 : Entry := cacheAdd p171 p173
+def p175 : Entry := cacheMul p172 p174
+def p176 : Entry := cacheAdd p170 p1
+def p177 : Entry := cacheMul p175 p176
+def p178 : Entry := cacheAdd p170 p3
+def p179 : Entry := cacheMul p177 p178
+def p180 : Entry := cacheAdd p170 p165
+def p181 : Entry := cacheMul p179 p180
+def p182 : Entry := cacheNeg p173
+def p183 : Entry := cacheAdd p170 p182
+def p184 : Entry := cacheMul p181 p183
+def p185 : Entry := cacheMul p168 p184
+def p186 : Entry := cacheMul p41 p159
+def p187 : Entry := cacheMul p42 p186
+def p188 : Entry := cacheAdd p159 p3
+def p189 : Entry := cacheMul p41 p188
+def p190 : Entry := cacheMul p187 p189
+def p191 : Entry := cacheMul p185 p190
+def p192 : Entry := cacheMul p173 p159
+def p193 : Entry := cacheAdd p159 p182
+def p194 : Entry := cacheMul p159 p193
+def p195 : Entry := cacheAdd p159 p173
+def p196 : Entry := cacheMul p194 p195
+def p197 : Entry := cacheMul p192 p196
+def p198 : Entry := cacheAdd p171 p1
+def p199 : Entry := cacheAdd p171 p3
+def p200 : Entry := cacheMul p198 p199
+def p201 : Entry := cacheAdd p170 p11
+def p202 : Entry := cacheMul p200 p201
+def p203 : Entry := cacheAdd p170 p173
+def p204 : Entry := cacheMul p202 p203
+def p205 : Entry := cacheMul p204 p180
+def p206 : Entry := cacheMul p205 p183
+def p207 : Entry := cacheMul p197 p206
+def p208 : Entry := cacheMul p41 p162
+def p209 : Entry := cacheMul p66 p208
+def p210 : Entry := cacheMul p209 p189
+def p211 : Entry := cacheMul p207 p210
+def p212 : Entry := cacheNeg p211
+def p213 : Entry := cacheAdd p191 p212
+def p214 : Entry := cacheMul p1 p166
+def p215 : Entry := cacheMul p214 p167
+def p216 : Entry := cacheAdd p171 p165
+def p217 : Entry := cacheAdd p171 p182
+def p218 : Entry := cacheMul p216 p217
+def p219 : Entry := cacheMul p218 p201
+def p220 : Entry := cacheMul p219 p203
+def p221 : Entry := cacheMul p220 p176
+def p222 : Entry := cacheMul p221 p178
+def p223 : Entry := cacheMul p215 p222
+def p224 : Entry := cacheMul p41 p3
+def p225 : Entry := cacheMul p224 p208
+def p226 : Entry := cacheMul p225 p186
+def p227 : Entry := cacheMul p223 p226
+def p228 : Entry := cacheNeg p227
+def p229 : Entry := cacheAdd p213 p228
+
+/- Low-region control, second coefficient. -/
+def p230 : Entry := cacheAdd p42 p158
+def p231 : Entry := cacheMul p230 p186
+def p232 : Entry := cacheMul p231 p189
+def p233 : Entry := cacheAdd p186 p158
+def p234 : Entry := cacheMul p42 p233
+def p235 : Entry := cacheMul p234 p189
+def p236 : Entry := cacheAdd p232 p235
+def p237 : Entry := cacheAdd p189 p158
+def p238 : Entry := cacheMul p187 p237
+def p239 : Entry := cacheAdd p236 p238
+def p240 : Entry := cacheMul p185 p239
+def p241 : Entry := cacheAdd p66 p158
+def p242 : Entry := cacheMul p241 p208
+def p243 : Entry := cacheMul p242 p189
+def p244 : Entry := cacheAdd p208 p158
+def p245 : Entry := cacheMul p66 p244
+def p246 : Entry := cacheMul p245 p189
+def p247 : Entry := cacheAdd p243 p246
+def p248 : Entry := cacheMul p209 p237
+def p249 : Entry := cacheAdd p247 p248
+def p250 : Entry := cacheMul p207 p249
+def p251 : Entry := cacheNeg p250
+def p252 : Entry := cacheAdd p240 p251
+def p253 : Entry := cacheAdd p224 p158
+def p254 : Entry := cacheMul p253 p208
+def p255 : Entry := cacheMul p254 p186
+def p256 : Entry := cacheMul p224 p244
+def p257 : Entry := cacheMul p256 p186
+def p258 : Entry := cacheAdd p255 p257
+def p259 : Entry := cacheMul p225 p233
+def p260 : Entry := cacheAdd p258 p259
+def p261 : Entry := cacheMul p223 p260
+def p262 : Entry := cacheNeg p261
+def p263 : Entry := cacheAdd p252 p262
+
+/- Low-region control, third coefficient. -/
+def p264 : Entry := cacheMul p230 p233
+def p265 : Entry := cacheMul p264 p189
+def p266 : Entry := cacheMul p231 p237
+def p267 : Entry := cacheAdd p265 p266
+def p268 : Entry := cacheMul p234 p237
+def p269 : Entry := cacheAdd p267 p268
+def p270 : Entry := cacheMul p185 p269
+def p271 : Entry := cacheMul p241 p244
+def p272 : Entry := cacheMul p271 p189
+def p273 : Entry := cacheMul p242 p237
+def p274 : Entry := cacheAdd p272 p273
+def p275 : Entry := cacheMul p245 p237
+def p276 : Entry := cacheAdd p274 p275
+def p277 : Entry := cacheMul p207 p276
+def p278 : Entry := cacheNeg p277
+def p279 : Entry := cacheAdd p270 p278
+def p280 : Entry := cacheMul p253 p244
+def p281 : Entry := cacheMul p280 p186
+def p282 : Entry := cacheMul p254 p233
+def p283 : Entry := cacheAdd p281 p282
+def p284 : Entry := cacheMul p256 p233
+def p285 : Entry := cacheAdd p283 p284
+def p286 : Entry := cacheMul p223 p285
+def p287 : Entry := cacheNeg p286
+def p288 : Entry := cacheAdd p279 p287
+
+/- Low-region control, fourth coefficient. -/
+def p289 : Entry := cacheMul p264 p237
+def p290 : Entry := cacheMul p185 p289
+def p291 : Entry := cacheMul p271 p237
+def p292 : Entry := cacheMul p207 p291
+def p293 : Entry := cacheNeg p292
+def p294 : Entry := cacheAdd p290 p293
+def p295 : Entry := cacheMul p280 p233
+def p296 : Entry := cacheMul p223 p295
+def p297 : Entry := cacheNeg p296
+def p298 : Entry := cacheAdd p294 p297
+end Staged
+
+theorem cert_farG0 : check (farG 0 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p88 (by decide +kernel)
+theorem cert_farG1 : check (farG 1 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p122 (by decide +kernel)
+theorem cert_farG2 : check (farG 2 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p147 (by decide +kernel)
+theorem cert_farG3 : check (farG 3 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p157 (by decide +kernel)
+theorem cert_lowG0 : check (lowG 0 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p229 (by decide +kernel)
+theorem cert_lowG1 : check (lowG 1 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p263 (by decide +kernel)
+theorem cert_lowG2 : check (lowG 2 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p288 (by decide +kernel)
+theorem cert_lowG3 : check (lowG 3 T.v0 T.v1 T.v2 T.v3) = true :=
+  Staged.finish Staged.p298 (by decide +kernel)
+
 theorem Vtri (x y z w : ℝ) (U V A B : T) :
     val x y z w (triG U V A B)=triG (val x y z w U) (val x y z w V) (val x y z w A) (val x y z w B) := by
   simp only [triG,valA,valM,valS]

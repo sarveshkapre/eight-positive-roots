@@ -43,7 +43,7 @@ status:
   main_results:
     - {declaration: SparseRootBound.eight_positive_roots, file: Solution.lean, sorry_count: 0}
 fidelity:
-  divergences: The statement counts distinct positive roots and excludes the zero polynomial, as in Question 2. It has no degree cutoff. The registered comparison target is the upper bound alone.
+  divergences: The statement counts distinct positive roots and excludes the zero polynomial, as in Question 2. It has no degree cutoff. The Comparator target is the upper bound alone.
 review:
   status: agent-reviewed
   notes: Two AI-assisted local runs replayed the original formal proof. NathanNT confirmed in the public discussion that the statement answers the question and examined the outline. No independent human referee report or claim of historical priority accompanies this submission.
